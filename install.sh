@@ -2,26 +2,36 @@
 #
 # Installer for torx, the Tor proxy manager.
 #
-# One command installs torx, installs Tor itself and opens the menu:
+# One command installs torx, installs Tor and opens the menu:
 #
 #   curl -fsSL https://raw.githubusercontent.com/meran77777/tor/main/install.sh | sudo bash
 #
-# Works on Debian based systems such as Debian, Ubuntu and Kali Linux.
+# The installer runs on Debian based systems such as Debian, Ubuntu and Kali
+# Linux.
 
 set -euo pipefail
 
 REPO_RAW_URL="https://raw.githubusercontent.com/meran77777/tor/main/torx.py"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 TARGET="${BIN_DIR}/torx"
-RENEW_SCRIPT="/usr/local/sbin/torx-renew"
-CRON_FILE="/etc/cron.d/torx"
 
-# Whether to install the Tor package and open the menu once torx is in place.
+# The files that torx makes while it runs.
+RENEW_SCRIPT="/usr/local/sbin/torx-renew"
+FIREWALL_SCRIPT="/usr/local/sbin/torx-firewall"
+CRON_FILE="/etc/cron.d/torx"
+STATE_DIR="/etc/torx"
+SYSTEMD_UNITS=(
+    "/etc/systemd/system/torx-renew.timer"
+    "/etc/systemd/system/torx-renew.service"
+    "/etc/systemd/system/torx-firewall.service"
+)
+
+# Whether to install the Tor package, and whether to open the menu.
 WITH_TOR=1
 START_AFTER_INSTALL=1
 
-# Older copies of this project installed into these paths. They are cleaned up
-# so that a stale executable earlier in PATH cannot shadow the new one.
+# Earlier versions of this project used these paths. The installer removes
+# them, because an old program in an earlier part of PATH hides the new one.
 LEGACY_PATHS=("/usr/bin/torx" "/usr/share/torx" "/usr/bin/restart_tor.sh")
 
 WORK_DIR=""
@@ -34,9 +44,9 @@ else
 fi
 
 info()  { printf '%s\n' "${C_BOLD}::${C_RESET} $*"; }
-ok()    { printf '%s\n' "${C_GREEN}✓${C_RESET} $*"; }
-warn()  { printf '%s\n' "${C_YELLOW}!${C_RESET} $*" >&2; }
-die()   { printf '%s\n' "${C_RED}✗${C_RESET} $*" >&2; exit 1; }
+ok()    { printf '%s\n' "${C_GREEN}[ok]${C_RESET} $*"; }
+warn()  { printf '%s\n' "${C_YELLOW}[warn]${C_RESET} $*" >&2; }
+die()   { printf '%s\n' "${C_RED}[error]${C_RESET} $*" >&2; exit 1; }
 
 cleanup() {
     if [ -n "${WORK_DIR}" ] && [ -d "${WORK_DIR}" ]; then
@@ -51,26 +61,27 @@ Installer for torx, the Tor proxy manager.
 
 Usage:
   ./install.sh                install torx and Tor, then open the menu
-  ./install.sh --no-start     install everything but do not open the menu
-  ./install.sh --no-tor       install torx only, leave the Tor package alone
-  ./install.sh --uninstall    remove torx and everything it installed
-  ./install.sh --prefix DIR   install into DIR instead of /usr/local/bin
+  ./install.sh --no-start     install everything, do not open the menu
+  ./install.sh --no-tor       install torx only, do not touch the Tor package
+  ./install.sh --uninstall    remove torx and every file that it made
+  ./install.sh --prefix DIR   install into DIR, not into /usr/local/bin
   ./install.sh --help         show this text
 
-Remote install, all in one command:
+Remote install, in one command:
   curl -fsSL https://raw.githubusercontent.com/meran77777/tor/main/install.sh | sudo bash
 
-Works on Debian based systems such as Debian, Ubuntu and Kali Linux.
+The installer runs on Debian based systems such as Debian, Ubuntu and Kali
+Linux.
 EOF
 }
 
-# True when the script was run from a file rather than piped into a shell.
-# When piped, "$0" is the shell itself, so paths relative to it are meaningless.
+# True when the installer runs from a file, and not from a pipe. In a pipe
+# "$0" is the shell, thus a path that starts at "$0" means nothing.
 running_from_file() {
     [ -f "$0" ]
 }
 
-# True when a controlling terminal can be reached, even if stdin is a pipe.
+# True when a terminal is available, also when stdin is a pipe.
 have_terminal() {
     { : >/dev/tty; } 2>/dev/null
 }
@@ -80,11 +91,11 @@ require_root() {
         return
     fi
     if ! running_from_file; then
-        die "Root privileges are required. Re-run it as:
+        die "This installer needs root rights. Run it again as:
   curl -fsSL ${REPO_RAW_URL%/torx.py}/install.sh | sudo bash"
     fi
     if command -v sudo >/dev/null 2>&1; then
-        info "Root privileges are required; re-running through sudo."
+        info "This installer needs root rights. It starts again through sudo."
         exec sudo -- "$0" "$@"
     fi
     die "Run this installer as root, or install sudo first."
@@ -92,7 +103,7 @@ require_root() {
 
 detect_os() {
     if [ ! -r /etc/os-release ]; then
-        warn "/etc/os-release is missing; continuing without a distribution check."
+        warn "/etc/os-release is missing. The installer does not test the distribution."
         return
     fi
     # shellcheck disable=SC1091
@@ -100,11 +111,11 @@ detect_os() {
     local family="${ID:-unknown} ${ID_LIKE:-}"
     case "${family}" in
         *debian*|*ubuntu*|*kali*)
-            info "Detected ${PRETTY_NAME:-${ID:-unknown}}."
+            info "This system is ${PRETTY_NAME:-${ID:-unknown}}."
             ;;
         *)
-            warn "${PRETTY_NAME:-${ID:-this system}} is not a Debian based distribution."
-            warn "torx will install, but its package management needs apt-get."
+            warn "${PRETTY_NAME:-${ID:-This system}} is not a Debian based distribution."
+            warn "torx installs, but its package commands need apt-get."
             ;;
     esac
 }
@@ -113,42 +124,44 @@ ensure_python() {
     if command -v python3 >/dev/null 2>&1; then
         return
     fi
-    info "Python 3 is missing; installing it."
-    command -v apt-get >/dev/null 2>&1 || die "python3 is required but apt-get is not available to install it."
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq || warn "apt-get update reported errors."
+    info "Python 3 is missing. The installer installs it."
+    command -v apt-get >/dev/null 2>&1 \
+        || die "torx needs python3, but apt-get is not available to install it."
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+        || warn "apt-get update reported errors."
     DEBIAN_FRONTEND=noninteractive apt-get install -y python3 \
-        || die "Could not install python3."
+        || die "The installer could not install python3."
 }
 
 fetch_source() {
-    # Prefer the copy next to this script so that a git clone installs itself
-    # instead of silently pulling a different revision from the network.
+    # The copy beside this script comes first. Thus a git clone installs
+    # itself, and not a different version from the network.
     local script_dir
     if running_from_file; then
         script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
         if [ -f "${script_dir}/torx.py" ]; then
-            info "Using ${script_dir}/torx.py"
+            info "The installer uses ${script_dir}/torx.py"
             cp -- "${script_dir}/torx.py" "${WORK_DIR}/torx.py"
             return
         fi
     fi
 
-    info "Downloading torx.py"
+    info "The installer downloads torx.py"
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --retry 3 --retry-delay 2 -o "${WORK_DIR}/torx.py" "${REPO_RAW_URL}" \
-            || die "Download failed. Check the network connection and try again."
+            || die "The download failed. Test the network and try again."
     elif command -v wget >/dev/null 2>&1; then
         wget -q --tries=3 -O "${WORK_DIR}/torx.py" "${REPO_RAW_URL}" \
-            || die "Download failed. Check the network connection and try again."
+            || die "The download failed. Test the network and try again."
     else
-        die "Neither curl nor wget is available to download torx.py."
+        die "This system has no curl and no wget to download torx.py."
     fi
-    [ -s "${WORK_DIR}/torx.py" ] || die "The downloaded file is empty."
+    [ -s "${WORK_DIR}/torx.py" ] || die "The file that arrived is empty."
 }
 
 verify_source() {
     local error
-    # Report only the syntax error itself, not the interpreter traceback.
+    # Show the error in the source only, and not the full Python traceback.
     if ! error="$(python3 - "${WORK_DIR}/torx.py" 2>&1 <<'PY'
 import sys
 path = sys.argv[1]
@@ -162,16 +175,16 @@ except OSError as exc:
 PY
     )"; then
         warn "${error}"
-        die "torx.py does not compile; refusing to install a broken script."
+        die "torx.py does not compile. The installer stops here."
     fi
-    ok "Source verified."
+    ok "The source compiles."
 }
 
 remove_legacy() {
     local path
     for path in "${LEGACY_PATHS[@]}"; do
         if [ -e "${path}" ]; then
-            info "Removing the previous installation at ${path}"
+            info "The installer removes the earlier installation at ${path}"
             rm -rf -- "${path}"
         fi
     done
@@ -180,11 +193,11 @@ remove_legacy() {
 install_tor_package() {
     [ "${WITH_TOR}" -eq 1 ] || return 0
     printf '\n'
-    info "Installing the Tor package..."
-    # A failure here is not fatal: torx is installed and can retry on its own.
+    info "The installer installs the Tor package..."
+    # A failure here is not fatal. torx is in place, and it can try again.
     if ! "${TARGET}" --install; then
-        warn "Tor could not be installed automatically. Run 'sudo torx --install'"
-        warn "once the problem is fixed."
+        warn "The installer could not install Tor. Run 'sudo torx --install'"
+        warn "after you correct the problem."
         return 0
     fi
 }
@@ -192,22 +205,24 @@ install_tor_package() {
 start_torx() {
     [ "${START_AFTER_INSTALL}" -eq 1 ] || return 0
     if ! have_terminal; then
-        info "No terminal is attached, so the menu was not opened."
-        info "Run 'torx' from a terminal to use it."
+        info "No terminal is available, thus the menu stays closed."
+        info "Run 'torx' in a terminal to use it."
         return 0
     fi
     printf '\n'
-    # stdin is the download when the installer is piped into a shell, so the
-    # controlling terminal is reattached before handing over to the menu.
+    # In a pipe the standard input is the download. The menu needs the
+    # terminal, thus the installer gives the terminal back here.
     "${TARGET}" </dev/tty || true
 }
 
 print_hints() {
     printf '\n'
-    printf '%s\n' "  ${C_BOLD}torx${C_RESET}              open the menu"
-    printf '%s\n' "  ${C_BOLD}torx --check${C_RESET}      verify that traffic goes through Tor"
-    printf '%s\n' "  ${C_BOLD}torx --get-ip${C_RESET}     print the current exit IP"
-    printf '%s\n' "  ${C_BOLD}torx --help${C_RESET}       list every option"
+    printf '%s\n' "  ${C_BOLD}torx${C_RESET}                        open the menu"
+    printf '%s\n' "  ${C_BOLD}torx --check${C_RESET}                test the path through Tor"
+    printf '%s\n' "  ${C_BOLD}torx --new-ip --get-ip${C_RESET}      change the exit IP and show it"
+    printf '%s\n' "  ${C_BOLD}torx --every 45s${C_RESET}            change the exit IP every 45 seconds"
+    printf '%s\n' "  ${C_BOLD}torx -i wlan0${C_RESET}               send the traffic of wlan0 through Tor"
+    printf '%s\n' "  ${C_BOLD}torx --help${C_RESET}                 show every option"
     printf '\n'
 }
 
@@ -221,45 +236,64 @@ do_install() {
     remove_legacy
 
     install -d -m 0755 "${BIN_DIR}"
-    # 0755, never 0777: a world writable file run as root is a way in for
-    # anybody with a local account.
+    # The mode is 0755, never 0777. Every local user can write a file with
+    # the mode 0777, and root then runs it.
     install -m 0755 -o root -g root "${WORK_DIR}/torx.py" "${TARGET}"
-    ok "Installed ${TARGET}"
+    ok "torx is at ${TARGET}"
 
     if ! command -v torx >/dev/null 2>&1; then
-        warn "${BIN_DIR} is not in your PATH. Run it as ${TARGET}, or add:"
+        warn "${BIN_DIR} is not in your PATH. Run ${TARGET}, or add this line:"
         warn "  export PATH=\"${BIN_DIR}:\$PATH\""
     fi
 
     install_tor_package
 
     printf '\n'
-    ok "Installation finished."
+    ok "The installation is complete."
     print_hints
     start_torx
+}
+
+stop_services() {
+    local unit
+    # The firewall rules must go away before their script.
+    if [ -x "${FIREWALL_SCRIPT}" ]; then
+        info "The installer removes the firewall rules of the interface mode."
+        "${FIREWALL_SCRIPT}" down >/dev/null 2>&1 || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        for unit in torx-renew.timer torx-firewall.service; do
+            systemctl disable --now "${unit}" >/dev/null 2>&1 || true
+        done
+    fi
 }
 
 do_uninstall() {
     local removed=0
     local path
-    for path in "${TARGET}" "${RENEW_SCRIPT}" "${CRON_FILE}" "${LEGACY_PATHS[@]}"; do
+    stop_services
+    for path in "${TARGET}" "${RENEW_SCRIPT}" "${FIREWALL_SCRIPT}" \
+                "${CRON_FILE}" "${SYSTEMD_UNITS[@]}" "${STATE_DIR}" \
+                "${LEGACY_PATHS[@]}"; do
         if [ -e "${path}" ]; then
             rm -rf -- "${path}"
             ok "Removed ${path}"
             removed=1
         fi
     done
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
     if [ "${removed}" -eq 0 ]; then
-        info "Nothing to remove; torx is not installed."
+        info "There is nothing to remove. torx is not installed."
     else
-        ok "torx removed. The Tor package itself was left untouched;"
-        info "remove it with: sudo apt-get remove tor"
+        ok "torx is removed. The Tor package is still here."
+        info "Remove it with: sudo apt-get remove tor"
     fi
 }
 
 main() {
-    # Keep the original arguments so that re-running through sudo does not
-    # drop them.
+    # Keep the first arguments. Thus a restart through sudo keeps them too.
     local original_args=("$@")
     local action="install"
 
@@ -272,7 +306,7 @@ main() {
             --prefix)
                 [ "$#" -ge 2 ] || die "--prefix needs a directory."
                 BIN_DIR="$2"; TARGET="${BIN_DIR}/torx"; shift ;;
-            *) die "Unknown option: $1 (try --help)" ;;
+            *) die "torx does not know the option $1 (try --help)" ;;
         esac
         shift
     done
