@@ -1,39 +1,103 @@
 # torx
 
-A command line manager for the Tor SOCKS proxy on Debian based systems.
+```
+ ███╗   ███╗ ██████╗ ██╗  ██╗██████╗ ██╗  ██╗███╗   ██╗
+ ████╗ ████║ ╚════██╗██║  ██║██╔══██╗██║  ██║████╗  ██║
+ ██╔████╔██║  █████╔╝███████║██████╔╝███████║██╔██╗ ██║
+ ██║╚██╔╝██║  ╚═══██╗██╔══██║██╔══██╗╚════██║██║╚██╗██║
+ ██║ ╚═╝ ██║ ██████╔╝██║  ██║██║  ██║     ██║██║ ╚████║
+ ╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝     ╚═╝╚═╝  ╚═══╝
+```
 
-It installs Tor, keeps the service running, changes the exit IP on demand or on
-a schedule, restricts exit nodes to chosen countries, and verifies that traffic
-really leaves through the Tor network — from an interactive menu or from
-scriptable flags.
+A command line manager for the Tor proxy on Debian based systems.
+
+torx installs Tor and keeps the service in operation. It changes the exit IP
+on demand or on a schedule. It limits the exit nodes to the countries that you
+select. It also makes sure that the traffic really leaves through the Tor
+network. You can use the menu, or you can use the options from a script.
 
 ```
-torx v2.0.0 — Tor proxy manager
+ M3HR4N  torx v3.0.0
 
-  Status     : installed and running
-  SOCKS proxy: 127.0.0.1:9050
-  Exit nodes : {de},{nl}
-  Auto change: */30 * * * *
+  Tor service   : ● running
+  Mode          : interface (wlan0)
+  Exit nodes    : de (Germany), nl (Netherlands)
+  Automatic IP  : every 45 seconds (systemd timer)
 ```
+
+---
+
+## The two modes
+
+torx has two modes. Select the mode that your work needs.
+
+| Mode | What it does | When to use it |
+| --- | --- | --- |
+| `socks` | Tor opens a SOCKS5 proxy on the loopback interface. | One program, or a small number of programs, must use Tor. |
+| `interface` | All the traffic of one network interface goes through Tor. | The devices behind that interface must use Tor, and you cannot set a proxy in them. |
+
+### The SOCKS mode
+
+This is the default mode. Tor listens on `127.0.0.1:9050`. Each program must
+point to the proxy:
+
+```bash
+curl --proxy socks5h://127.0.0.1:9050 https://check.torproject.org/api/ip
+```
+
+The letter `h` in `socks5h` is important. With it, Tor resolves the names
+inside its own network. Without it, the local resolver sees the names.
+
+### The interface mode
+
+In this mode you select one network interface. torx then sends the traffic
+that arrives on that interface through Tor. The devices behind the interface
+need no proxy settings.
+
+```bash
+torx --list-interfaces           # show the names
+torx --mode interface -i wlan0   # send the traffic of wlan0 through Tor
+torx --mode socks                # go back to the SOCKS proxy
+```
+
+torx does these things for the interface mode:
+
+1. It adds `TransPort` and `DNSPort` to the Tor configuration. Tor listens on
+   the address of the interface.
+2. It writes the firewall rules into `/usr/local/sbin/torx-firewall`.
+3. It sends each new TCP connection to the transparent port of Tor.
+4. It sends each DNS request to the DNS port of Tor.
+5. It stops the other protocols. Tor carries TCP and DNS only. The other
+   protocols leave the interface without Tor, thus torx stops them.
+6. It keeps the local network traffic away from Tor.
+7. It installs a systemd unit. Thus the rules come back after a restart of
+   the system.
+
+Be careful with the interface that carries the default route. Tor needs that
+interface for its own traffic. torx gives a warning first, and it continues
+only after your confirmation. Use the SOCKS mode for the traffic of the
+system itself.
+
+The interface mode needs `iptables`. The Debian package `iptables` gives it.
 
 ---
 
 ## Install
 
-One command installs torx, installs Tor itself, starts the service and opens
-the menu:
+One command installs torx, installs Tor, starts the service and opens the
+menu:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/meran77777/tor/main/install.sh | sudo bash
 ```
 
-Prefer `wget`:
+With `wget`:
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/meran77777/tor/main/install.sh | sudo bash
 ```
 
-Or from a clone:
+From a clone:
 
 ```bash
 git clone https://github.com/meran77777/tor.git
@@ -41,153 +105,220 @@ cd tor
 sudo ./install.sh
 ```
 
-The installer verifies that the source compiles before putting anything in
-place, and migrates any previous installation out of `/usr/bin`.
+The installer compiles the source before it puts a file in place. It also
+removes an installation from an earlier version in `/usr/bin`.
 
-### Installer options
+### The options of the installer
 
 | Option | Effect |
 | --- | --- |
 | *(none)* | install torx and Tor, then open the menu |
 | `--no-start` | install everything, do not open the menu |
-| `--no-tor` | install torx only, leave the Tor package alone |
-| `--prefix DIR` | install into `DIR` instead of `/usr/local/bin` |
-| `--uninstall` | remove torx and everything it installed |
-| `--help` | show usage |
+| `--no-tor` | install torx only, do not touch the Tor package |
+| `--prefix DIR` | install into `DIR`, not into `/usr/local/bin` |
+| `--uninstall` | remove torx and every file that it made |
+| `--help` | show the usage |
 
-For an unattended install — a Dockerfile, a provisioning script, CI — use
-`--no-start`. Without a terminal the menu is skipped automatically rather than
-hanging, so a piped install never blocks.
+Use `--no-start` for an installation with no operator: a Dockerfile, a
+provisioning script or a CI job. The installer finds that it has no terminal,
+and it does not open the menu. Thus an installation in a pipe never stops.
 
 ---
 
 ## Usage
 
-Run `torx` with no arguments for the menu, or use the flags directly:
+Run `torx` with no option for the menu. Or use the options:
 
 ```bash
-torx --check                    # is traffic really going through Tor?
-torx --get-ip                   # print the current exit IP
-torx --restart                  # new circuits, new exit IP
-torx --set-countries de,nl,se   # only exit in Germany, the Netherlands or Sweden
-torx --clear-countries          # allow any country again
-torx --set-port 9150            # move the SOCKS proxy
-torx --cron 30                  # change the exit IP every 30 minutes
-torx --remove-cron              # stop doing that
+torx --check                    # does the traffic really go through Tor?
+torx --get-ip                   # show the current exit IP
+torx --new-ip                   # build new circuits, thus the exit IP changes
+torx --set-countries de,nl,se   # use the exit nodes of 3 countries only
+torx --clear-countries          # use the exit nodes of every country
+torx --set-port 9150            # move the SOCKS proxy to another port
+torx --every 45s                # change the exit IP every 45 seconds
+torx --stop-schedule            # stop the automatic change
 ```
 
-Flags can be combined; they run in a sensible order and the exit status is
-non-zero if any step fails:
+You can combine the options. torx runs them in a sensible order. The exit
+status is not zero when a step fails:
 
 ```bash
-torx --restart --get-ip
+torx --new-ip --get-ip
 ```
 
-Point a program at the proxy with `socks5h://127.0.0.1:9050` — the `h` makes
-DNS resolve inside the Tor network instead of leaking to the local resolver:
-
-```bash
-curl --proxy socks5h://127.0.0.1:9050 https://check.torproject.org/api/ip
-```
-
-### All options
+### All the options
 
 | Group | Options |
 | --- | --- |
 | Packages | `--install` `--update` `--uninstall` `--purge` |
 | Configuration | `--set-port` `--set-countries` `--clear-countries` `--list-countries` `--show-config` |
+| Mode | `--mode` `--interface` `--trans-port` `--dns-port` `--list-interfaces` |
 | Service | `--start` `--stop` `--restart` `--reload` `--status` |
-| Network | `--get-ip` `--check` |
-| Scheduling | `--cron MINUTES` `--remove-cron` |
-| Other | `--no-restart` `--non-interactive` `--verbose` `--version` `--help` |
+| Control port | `--enable-control` `--disable-control` |
+| Network | `--get-ip` `--new-ip` `--check` |
+| Automatic IP change | `--every` `--cron` `--stop-schedule` |
+| Other | `--no-restart` `--non-interactive` `--yes` `--verbose` `--version` `--help` |
 
-`torx --help` prints the full list with descriptions.
+`torx --help` shows the full list with a description of each option.
+
+---
+
+## The automatic change of the exit IP
+
+`--every` accepts an interval in seconds, minutes, hours or days:
+
+```bash
+torx --every 15s      # every 15 seconds
+torx --every 30s      # every 30 seconds
+torx --every 45s      # every 45 seconds
+torx --every 1m       # every minute
+torx --every 30m      # every 30 minutes
+torx --every 2h       # every 2 hours
+torx --every 30       # a number with no unit is a number of minutes
+```
+
+The menu has the same intervals in a list.
+
+torx selects the best mechanism for the schedule:
+
+| Mechanism | Condition | Accuracy |
+| --- | --- | --- |
+| systemd timer | the system has systemd | 1 second, for each interval |
+| cron | the system has no systemd | 1 second for 15, 30 and 45 seconds, and for a whole number of minutes |
+
+cron starts a job one time each minute at the most. For a shorter interval,
+torx writes one line for each start time in the cycle, and a `sleep` command
+gives the time inside the minute. An interval of 45 seconds, for example,
+needs a cycle of 3 minutes and 4 start times.
+
+### How torx changes the exit IP
+
+A restart of the Tor service also changes the exit IP, but Tor then needs
+some seconds to start again. An interval of 15 seconds is thus not possible
+with a restart.
+
+For a short interval torx opens the Tor control port on `127.0.0.1:9051` and
+sets `CookieAuthentication 1`. It then sends the signal `NEWNYM` to Tor. Tor
+builds new circuits immediately, and the daemon stays in operation. Only root
+and the Tor user can read the cookie file of the control port.
+
+torx opens the control port automatically for an interval below 5 minutes.
+You can also control it:
+
+```bash
+torx --enable-control     # open the control port
+torx --disable-control    # close the control port
+```
+
+If the control port is not available, torx restarts the service instead.
 
 ---
 
 ## The source
 
-The whole project is two files. There is nothing to build and nothing to
-package.
+The project has two files. There is nothing to build, and there is nothing
+to package.
 
 | Path | Purpose |
 | --- | --- |
-| `torx.py` | the entire program — CLI, menu, Tor management, SOCKS client |
-| `install.sh` | installer and uninstaller |
+| `torx.py` | the full program: options, menu, Tor control, SOCKS client |
+| `install.sh` | the installer and the uninstaller |
 
 ### Inside `torx.py`
 
-A single file, standard library only, laid out in sections:
+One file, in sections, with the Python 3 standard library only:
 
-- **Configuration** — paths, the country table, the endpoints used for IP
-  lookups.
-- **Terminal helpers** — colour handling that respects `NO_COLOR` and
-  non-terminal output, and input that survives `Ctrl+C` and `Ctrl+D`.
-- **SOCKS5 client** — `socks5_connect()` and `http_get_via_socks()` speak
-  SOCKS5 and HTTP(S) directly over `socket` and `ssl`. This is why torx has no
-  dependency on `requests` or `PySocks`, which recent Debian, Ubuntu and Kali
-  releases refuse to install with `pip` under
+- **Configuration** - the paths, the country table and the endpoints for the
+  IP lookup.
+- **Banner** - the start screen, in Unicode art and in ASCII art.
+- **Terminal helpers** - the colours, which obey `NO_COLOR` and a destination
+  that is not a terminal, and the input, which survives `Ctrl+C` and
+  `Ctrl+D`.
+- **SOCKS5 client** - `socks5_connect()` and `http_get_via_socks()` speak
+  SOCKS5 and HTTP with `socket` and `ssl`. Thus torx needs no `requests` and
+  no `PySocks`. Recent Debian, Ubuntu and Kali releases refuse to install
+  these two packages with `pip`, because of
   [PEP 668](https://peps.python.org/pep-0668/).
-- **torrc parsing** — `torrc_directive()` tokenises a configuration line;
-  `set_torrc_options()` rewrites directives while preserving comments,
-  formatting and unrelated settings.
-- **`TorManager`** — everything that touches the system: package management
-  through `apt-get`, service control, privileged writes, the network checks
-  and the scheduler.
-- **`Menu`** — the interactive interface.
-- **CLI** — `build_parser()`, `run_cli()` and `main()`.
+- **torrc helpers** - `torrc_directive()` reads a configuration line.
+  `set_torrc_options()` writes the directives, and it keeps the comments, the
+  format and the other settings.
+- **Interval helpers** - `parse_interval()` reads `45s`, `5m` and `2h`.
+- **Network interface helpers** - the interface names, their addresses and
+  the interface of the default route, from the kernel and from `/proc`.
+- **`TorManager`** - everything that touches the system: the packages through
+  `apt-get`, the service, the privileged writes, the firewall rules, the
+  network tests and the schedule.
+- **`Menu`** - the interactive interface.
+- **Command line** - `build_parser()`, `run_cli()` and `main()`.
 
-Two design points worth knowing:
+Three design points are important:
 
-*Privileged writes.* `torx` is meant to be run as a normal user. Every write to
-a root owned file is staged in a private temporary file and moved into place
-with `install` under `sudo`, preserving the destination's original owner and
-mode. A write that is refused is reported as a failure — never as success.
+*Privileged writes.* A normal user can run `torx`. Each write to a file of
+root goes into a private temporary file first. Then `install` moves the file
+into its place through `sudo`, and the owner and the mode of the destination
+stay the same. torx reports a write that it cannot do as a failure, never as
+a success.
 
-*Configuration rollback.* Before `torrc` is modified it is copied to
-`/etc/tor/torrc.torx.bak`. The new file is checked with `tor --verify-config`,
-and if Tor still refuses to start, the previous configuration is restored and
-the service is brought back up. A bad edit cannot leave the daemon dead.
+*Configuration rollback.* torx copies `torrc` to `/etc/tor/torrc.torx.bak`
+before it writes. It then tests the new file with `tor --verify-config`. If
+Tor still refuses to start, torx puts the previous file back and starts the
+service again. Thus a bad edit cannot stop the daemon for a long time.
 
-### What lands on the system
+*Firewall rules in their own chains.* The rules of the interface mode go into
+the chains `TORX_PRE`, `TORX_FWD` and `TORX_FWD6`. The other rules of the
+system stay as they are. `torx --mode socks` removes the chains, also when
+the interface has a different name now.
 
-| Path | Created by | Purpose |
+### What torx puts on the system
+
+| Path | Who makes it | Purpose |
 | --- | --- | --- |
-| `/usr/local/bin/torx` | installer | the program |
-| `/etc/tor/torrc` | Tor package, edited by torx | Tor configuration |
-| `/etc/tor/torrc.torx.bak` | torx | rollback copy of the last good configuration |
-| `/etc/cron.d/torx` | `--cron` | the schedule |
-| `/usr/local/sbin/torx-renew` | `--cron` | the script the schedule runs |
+| `/usr/local/bin/torx` | the installer | the program |
+| `/etc/tor/torrc` | the Tor package, torx writes in it | the Tor configuration |
+| `/etc/tor/torrc.torx.bak` | torx | the copy of the last good configuration |
+| `/etc/torx/torx.conf` | torx | the mode and the interface |
+| `/etc/cron.d/torx` | `--every` without systemd | the schedule for cron |
+| `/etc/systemd/system/torx-renew.timer` | `--every` with systemd | the schedule for systemd |
+| `/etc/systemd/system/torx-renew.service` | `--every` with systemd | the job of the timer |
+| `/usr/local/sbin/torx-renew` | `--every` | the script that changes the exit IP |
+| `/usr/local/sbin/torx-firewall` | `--mode interface` | the firewall rules |
+| `/etc/systemd/system/torx-firewall.service` | `--mode interface` | the rules after a restart |
 
 ---
 
 ## Requirements
 
-- Debian, Ubuntu or Kali Linux — anything with `apt-get`.
-- Python 3.8 or newer, which every supported release already ships. No `pip`
-  packages, no virtualenv.
-- `sudo`, or run as root.
+- Debian, Ubuntu or Kali Linux, or another system with `apt-get`.
+- Python 3.8 or later. Every supported release has it. torx needs no `pip`
+  package and no virtual environment.
+- `sudo`, or a shell as root.
+- `iptables`, for the interface mode only.
 
-systemd is used when present; `service` and `/etc/init.d/tor` are used as
-fallbacks, so torx also works in containers and on WSL.
+torx uses systemd when the system has it. It uses `service` and
+`/etc/init.d/tor` if systemd is not available. Thus torx also works in a
+container and on WSL.
 
 ---
 
 ## Notes on anonymity
 
-`--set-countries` writes `ExitNodes` together with `StrictNodes 1`, because
-without `StrictNodes` Tor treats the country list as a preference and silently
-ignores it. Be aware of the trade-off the Tor Project itself points out:
-restricting exit nodes shrinks the set of relays you use and can make you
-easier to distinguish, and an over-narrow list can leave Tor unable to build a
-circuit at all. `torx --clear-countries` lifts the restriction.
+`--set-countries` writes `ExitNodes` together with `StrictNodes 1`. Without
+`StrictNodes`, Tor reads the country list as a preference, and it can ignore
+the list. The Tor Project gives a warning about this function: a short list
+of exit nodes makes your traffic easier to recognize, and Tor can also stay
+without a usable circuit. `torx --clear-countries` removes the limit.
 
-`torx --check` confirms the answer with `check.torproject.org`, which reports
-whether the request actually arrived over Tor rather than merely through the
-proxy.
+`torx --check` asks `check.torproject.org`. This service tells whether the
+request really arrived through Tor, and not only through the proxy.
 
-torx sends nothing anywhere. The only outbound requests it makes are the exit
-IP lookups, and those go through Tor.
+The interface mode stops the protocols that Tor cannot carry. But a
+transparent proxy is not a perfect protection. A program behind the interface
+can send data that identifies it, and Tor cannot prevent this. The Tor
+Browser is still the best choice for private browsing.
+
+torx sends your data to nobody. Its only outbound requests are the exit IP
+lookups, and those go through Tor.
 
 ---
 
@@ -195,23 +326,31 @@ IP lookups, and those go through Tor.
 
 ```bash
 sudo ./install.sh --uninstall     # remove torx, keep Tor
-sudo torx --uninstall             # remove the Tor package too
+sudo torx --uninstall             # also remove the Tor package
 sudo torx --uninstall --purge     # and delete /etc/tor
 ```
+
+The uninstaller removes the firewall rules, the schedule and the state file.
 
 ---
 
 ## Troubleshooting
 
-**`torx --get-ip` reports that no circuit opened.** Tor had not finished
-bootstrapping, or the network is blocking it. Check `torx --status`, wait a
-moment and try again.
+**`torx --get-ip` reports that no circuit opened.** Tor is still in its start
+phase, or the network blocks it. Look at `torx --status`, wait one minute and
+try again.
 
-**The schedule never runs.** A cron daemon has to be installed and enabled:
-`sudo apt-get install cron && sudo systemctl enable --now cron`. torx warns
-about this when it writes the schedule.
+**The schedule never starts the job.** With cron, the system needs a cron
+daemon: `sudo apt-get install cron && sudo systemctl enable --now cron`. With
+systemd, look at `systemctl list-timers torx-renew.timer`. torx gives a
+warning when the daemon is missing.
 
-**Tor will not start after a country change.** The list was too restrictive.
-Run `torx --clear-countries`, or restore `/etc/tor/torrc.torx.bak`.
+**Tor does not start after a change of the countries.** The list is too
+short. Run `torx --clear-countries`, or put `/etc/tor/torrc.torx.bak` back.
 
-Add `--verbose` to any command to see exactly which system commands are run.
+**The traffic of the interface stops in the interface mode.** Tor must listen
+on the address of the interface. Run `torx --check`. It tests the
+transparent port and the firewall rules. A new address on the interface needs
+the command `torx --mode interface -i NAME` again.
+
+Add `--verbose` to each command to see every system command that torx runs.
